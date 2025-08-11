@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>English Café — Canvas Learning App</title>
+<style>
+  /* The canvas fills the page; all UI is drawn inside the canvas. */
+  html, body {
+    margin:0; padding:0; height:100%; background:#0e0f13; overflow:hidden;
+    font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial;
+  }
+  #app { display:block; width:100vw; height:100vh; background:#0e0f13; }
+</style>
+</head>
+<body>
+<canvas id="app"></canvas>
+
+<script>
+/* =========================
+   ENGLISH CAFÉ (Canvas App)
+   =========================
+   Scenes: HOME, FLASHCARDS, QUIZ, GAME, PROGRESS
+   Everything drawn on Canvas; inputs via mouse/touch/keys.
+   Progress stored in localStorage under 'eng_cafe_progress'.
+   TTS via speechSynthesis (no external audio).
+*/
+
+(() => {
+  const canvas = document.getElementById('app');
+  const ctx = canvas.getContext('2d');
+
+  // DPI scaling
+  function resize() {
+    const dpr = Math.max(1, Math.min(2.5, window.devicePixelRatio || 1));
+    const w = Math.floor(window.innerWidth);
+    const h = Math.floor(window.innerHeight);
+    canvas.style.width = w + 'px';
+    canvas.style.height = h + 'px';
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize, {passive:true});
+  resize();
+
+  // ---------- Theme ----------
+  const theme = {
+    bgTop: '#13161d',
+    bgBottom: '#0e0f13',
+    panel: '#181c25',
+    panel2: '#1f2430',
+    ink: '#EDEFF6',
+    faded: 'rgba(237,239,246,0.66)',
+    accent: '#66E0A3',
+    accent2: '#49a7ff',
+    danger: '#ff6b6b',
+    gold: '#ffd166',
+    coffee: '#8b5e34'
+  };
+
+  // Simple gradient background
+  function drawBackground() {
+    const g = ctx.createLinearGradient(0, 0, 0, canvas.height);
+    g.addColorStop(0, theme.bgTop);
+    g.addColorStop(1, theme.bgBottom);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // Stars/sparkles subtle
+    ctx.save();
+    ctx.globalAlpha = 0.08;
+    for (let i=0;i<40;i++){
+      const x = (i*97)%canvas.width;
+      const y = (i*61)%canvas.height;
+      ctx.beginPath();
+      ctx.arc(x, y, (i%5)+0.5, 0, Math.PI*2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // ---------- Utilities ----------
+  const lerp = (a,b,t)=>a+(b-a)*t;
+
+  function roundRect(x,y,w,h,r=12, fill=true, stroke=false) {
+    ctx.beginPath();
+    ctx.moveTo(x+r,y);
+    ctx.arcTo(x+w,y,x+w,y+h,r);
+    ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r);
+    ctx.arcTo(x,y,x+w,y,r);
+    if (fill) ctx.fill();
+    if (stroke) ctx.stroke();
+  }
+
+  function drawShadowPanel(x,y,w,h) {
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
+    ctx.shadowBlur = 20;
+    ctx.shadowOffsetY = 8;
+    ctx.fillStyle = theme.panel;
+    roundRect(x,y,w,h,16,true,false);
+    ctx.restore();
+  }
+
+  // ---------- Data (Intermediate) ----------
+  // English -> Chinese meaning & sample sentence (简体中文)
+  const WORDS = [
+    {w:'pick up', zh:'学会/捡起/接人', ex:'I picked up English quickly at work.'},
+    {w:'figure out', zh:'弄明白', ex:'Can you figure out this error?'},
+    {w:'rule of thumb', zh:'经验法则', ex:'A good rule of thumb is to test small first.'},
+    {w:'trim down', zh:'精简/削减', ex:'We trimmed down the feature list.'},
+    {w:'back up', zh:'备份/支持', ex:'Remember to back up your files.'},
+    {w:'go the extra mile', zh:'多做一步', ex:'She always goes the extra mile for clients.'},
+    {w:'hands-on', zh:'实操的', ex:'We need more hands-on practice.'},
+    {w:'edge case', zh:'边界情况', ex:'This bug only happens in an edge case.'},
+    {w:'trade-off', zh:'权衡', ex:'There is a trade-off between speed and accuracy.'},
+    {w:'bring up', zh:'提出', ex:'He brought up an important question.'},
+    {w:'tight deadline', zh:'紧迫的截止日期', ex:'We are working under a tight deadline.'},
+    {w:'bottleneck', zh:'瓶颈', ex:'I/O is the bottleneck here.'},
+    {w:'break down', zh:'分解/坏掉', ex:'Let’s break down the task.'},
+    {w:'wrap up', zh:'收尾/总结', ex:'We will wrap up in five minutes.'},
+    {w:'follow up', zh:'跟进', ex:'I will follow up tomorrow.'},
+    {w:'turn out', zh:'结果是', ex:'It turned out to be simple.'},
+    {w:'work around', zh:'变通方法', ex:'We found a work-around for the bug.'},
+    {w:'on the same page', zh:'达成共识', ex:'Let’s make sure we’re on the same page.'},
+    {w:'touch base', zh:'简短联系', ex:'Let’s touch base next week.'},
+    {w:'ballpark figure', zh:'大致数字', ex:'Give me a ballpark figure.'},
+    {w:'intentional', zh:'有意的', ex:'That change was intentional.'},
+    {w:'straightforward', zh:'直截了当/简单', ex:'The API is straightforward.'},
+    {w:'robust', zh:'健壮的', ex:'We need a robust design.'},
+    {w:'mitigate', zh:'减轻', ex:'We mitigated the risk.'},
+    {w:'leverage', zh:'利用', ex:'We can leverage existing code.'},
+    {w:'viable', zh:'可行的', ex:'Is this solution viable?'},
+    {w:'align with', zh:'与…一致', ex:'The plan aligns with our goals.'},
+    {w:'insight', zh:'洞见', ex:'Her insight helped a lot.'},
+    {w:'constraint', zh:'限制', ex:'We have time constraints.'},
+    {w:'iterate', zh:'迭代', ex:'Let’s iterate quickly.'},
+    {w:'fallback', zh:'后备方案', ex:'Use a fallback if the call fails.'},
+    {w:'approximate', zh:'近似', ex:'We can approximate the result.'},
+    {w:'counterintuitive', zh:'反直觉的', ex:'The behavior is counterintuitive.'},
+    {w:'pragmatic', zh:'务实的', ex:'Take a pragmatic approach.'},
+    {w:'ambiguous', zh:'模糊的', ex:'The spec is ambiguous.'},
+    {w:'redundant', zh:'冗余的', ex:'Remove redundant steps.'},
+    {w:'feasible', zh:'可实现的', ex:'It is technically feasible.'},
+    {w:'comprehensive', zh:'全面的', ex:'Write comprehensive tests.'},
+    {w:'plausible', zh:'貌似合理的', ex:'That’s a plausible explanation.'},
+    {w:'under the weather', zh:'不舒服', ex:'I’m a bit under the weather today.'},
+    {w:'call it a day', zh:'到此为止', ex:'Let’s call it a day.'}
+  ];
+
+  // ---------- Progress Store ----------
+  const defaultProgress = {
+    known: {},
+    quizCorrect: 0,
+    quizTotal: 0,
+    cheeseEaten: 0,
+    wordsHeard: 0,
+    streak: { last: null, days: 0 }
+  };
+
+  function loadProgress() {
+    try {
+      const raw = localStorage.getItem('eng_cafe_progress');
+      if (!raw) return structuredClone(defaultProgress);
+      const obj = JSON.parse(raw);
+      return Object.assign(structuredClone(defaultProgress), obj);
+    } catch {
+      return structuredClone(defaultProgress);
+    }
+  }
+
+  function saveProgress() {
+    localStorage.setItem('eng_cafe_progress', JSON.stringify(progress));
+  }
+
+  function updateStreak() {
+    const today = new Date(); today.setHours(0,0,0,0);
+    const key = today.toISOString().slice(0,10);
+    if (progress.streak.last === key) return;
+    if (progress.streak.last) {
+      const last = new Date(progress.streak.last);
+      const diff = (today - last) / 86400000;
+      progress.streak.days = (diff === 1) ? (progress.streak.days + 1) : 1;
+    } else {
+      progress.streak.days = 1;
+    }
+    progress.streak.last = key;
+    saveProgress();
+  }
+
+  let progress = loadProgress();
+  updateStreak();
+
+  // ---------- TTS ----------
+  let voiceReady = false;
+  function speak(text, rate=0.95) {
+    if (!('speechSynthesis' in window)) return;
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'en-US';
+    u.rate = rate;
+    u.pitch = 1;
+    const vs = speechSynthesis.getVoices();
+    const en = vs.find(v => /en(-|_)?(US|GB|AU|CA|IN)?/i.test(v.lang));
+    if (en) u.voice = en;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+  }
+  window.speechSynthesis?.onvoiceschanged = () => { voiceReady = true; };
+
+  // ---------- Input handling ----------
+  const input = { mouse: {x:0,y:0,down:false,clicked:false}, key: {} };
+  canvas.addEventListener('mousemove', e=>{
+    const rect = canvas.getBoundingClientRect();
+    input.mouse.x = e.clientX - rect.left;
+    input.mouse.y = e.clientY - rect.top;
+  });
+  canvas.addEventListener('mousedown', e=>{ input.mouse.down = true; input.mouse.clicked = true; });
+  canvas.addEventListener('mouseup', e=>{ input.mouse.down = false; });
+  canvas.addEventListener('touchstart', e=>{
+    const t = e.changedTouches[0];
+    const rect = canvas.getBoundingClientRect();
+    input.mouse.x = t.clientX - rect.left;
+    input.mouse.y = t.clientY - rect.top;
+    input.mouse.down = true; input.mouse.clicked = true;
+    e.preventDefault();
+  }, {passive:false});
+  canvas.addEventListener('touchend', e=>{ input.mouse.down = false; e.preventDefault(); }, {passive:false});
+  window.addEventListener('keydown', e=>{
+    input.key[e.key] = true;
+    if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key)) e.preventDefault();
+  }, {passive:false});
+  window.addEventListener('keyup', e=>{ input.key[e.key] = false; });
+
+  // ---------- Button (Canvas) ----------
+  function button(x,y,w,h,label, opts={}) {
+    const {icon=null, hotkey=null, fill=theme.panel2, onClick=null, disabled=false} = opts;
+    const hovered = !disabled && (input.mouse.x>=x && input.mouse.x<=x+w && input.mouse.y>=y && input.mouse.y<=y+h);
+    const pressed = hovered && input.mouse.down;
+    ctx.save();
+    ctx.fillStyle = disabled ? '#2a2f3b' : (pressed ? '#1b2130' : fill);
+    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+    ctx.lineWidth = 1;
+    roundRect(x,y,w,h,12,true,true);
+    ctx.fillStyle = disabled ? '#717789' : theme.ink;
+    ctx.font = '16px/1.2 Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, x + w/2, y + h/2);
+    if (hotkey) {
+      ctx.fillStyle = theme.faded;
+      ctx.font = '12px Inter, system-ui, sans-serif';
+      ctx.fillText(hotkey, x + w - 16, y + h/2);
+    }
+    ctx.restore();
+    const clicked = !disabled && hovered && input.mouse.clicked;
+    if (clicked && onClick) onClick();
+    return {hovered, clicked};
+  }
+
+  // ---------- Scene Router ----------
+  let scene = 'HOME';
+  let flashIndex = 0;
+  let flashRevealed = false;
+
+  function pickStudyWord() {
+    const scored = WORDS.map((it, i) => {
+      const sc = progress.known[it.w] || 0;
+      return {i, sc};
+    }).sort((a,b)=>a.sc-b.sc || Math.random()-0.5);
+    return scored[0].i;
+  }
+
+  function drawHome() {
+    drawBackground();
+
+    const W = canvas.width / (window.devicePixelRatio || 1);
+    const H = canvas.height / (window.devicePixelRatio || 1);
+
+    const title = "English Café";
+    ctx.fillStyle = theme.ink;
+    ctx.font = 'bold 36px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(title, W/2, 90);
+
+    ctx.fillStyle = theme.faded;
+    ctx.font = '16px Inter, system-ui, sans-serif';
+    ctx.fillText("A cozy, gamey way to level up your English — entirely on canvas.", W/2, 120);
+
+    const pw = Math.min(900, W-40);
+    const ph = Math.min(480, H-200);
+    const px = (W - pw)/2;
+    const py = 150;
+    drawShadowPanel(px, py, pw, ph);
+
+    drawCup(px + 90, py + 110);
+
+    const sX = px + 190, sY = py + 70;
+    ctx.fillStyle = theme.ink;
+    ctx.textAlign = 'left';
+    ctx.font = '20px Inter, system-ui, sans-serif';
+    ctx.fillText("Today’s vibe ☕", sX, sY);
+    ctx.fillStyle = theme.faded;
+    ctx.font = '16px Inter, system-ui, sans-serif';
+    ctx.fillText(`Streak 热情天数: ${progress.streak.days} day(s)`, sX, sY+30);
+    ctx.fillText(`Quiz 正确率: ${progress.quizTotal?Math.round(100*progress.quizCorrect/progress.quizTotal):0}%`, sX, sY+55);
+    ctx.fillText(`Game 奶酪吃掉: ${progress.cheeseEaten}`, sX, sY+80);
+    const knownCount = Object.values(progress.known).filter(v=>v>=3).length;
+    ctx.fillText(`熟悉词汇: ${knownCount}/${WORDS.length}`, sX, sY+105);
+
+    const bw = 230, bh = 54, gap = 18;
+    const bx = px + pw - bw - 40;
+    let by = py + 60;
+
+    button(bx, by, bw, bh, 'Flashcards 记忆卡', { onClick:()=>{ scene='FLASHCARDS'; flashIndex = pickStudyWord(); flashRevealed=false; speak(WORDS[flashIndex].w);} }); by += bh+gap;
+    button(bx, by, bw, bh, 'Quiz 小测验', { onClick:()=>{ startQuiz(); scene='QUIZ'; } }); by += bh+gap;
+    button(bx, by, bw, bh, 'Game 鼠标与奶酪', { onClick:()=>{ startGame(); scene='GAME'; } }); by += bh+gap;
+    button(bx, by, bw, bh, 'Progress 进度', { onClick:()=>{ scene='PROGRESS'; } });
+
+    ctx.fillStyle = theme.faded;
+    ctx.textAlign = 'center';
+    ctx.font = '13px Inter, system-ui, sans-serif';
+    ctx.fillText('Tip: In game, use Arrow Keys. 每吃到一块奶酪，会自动朗读一个英文词。', W/2, H-24);
+  }
+
+  function drawCup(x,y){
+    ctx.save();
+    ctx.fillStyle = '#1e2430';
+    ctx.beginPath(); ctx.ellipse(x, y+42, 70, 18, 0, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#2a3344';
+    ctx.beginPath(); roundRect(x-45, y-10, 90, 60, 18, true, false);
+    ctx.fillStyle = theme.coffee;
+    ctx.beginPath(); ctx.ellipse(x, y+4, 60, 18, 0, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle = '#2a3344';
+    ctx.lineWidth = 8;
+    ctx.beginPath(); ctx.arc(x+60, y+18, 16, -Math.PI/2, Math.PI/2); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 2;
+    for(let i=0;i<3;i++){
+      ctx.beginPath();
+      ctx.moveTo(x-20+i*15, y-20);
+      ctx.bezierCurveTo(x-30+i*15, y-50, x-5+i*15, y-50, x-10+i*15, y-80);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawFlashcards() {
+    drawBackground();
+    const W = canvas.width / (window.devicePixelRatio || 1);
+    const H = canvas.height / (window.devicePixelRatio || 1);
+
+    const cardW = Math.min(700, W-80), cardH = Math.min(360, H-220);
+    const x = (W-cardW)/2, y = 80;
+    drawShadowPanel(x,y,cardW,cardH);
+
+    const item = WORDS[flashIndex];
+    ctx.fillStyle = theme.ink;
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 30px Inter, system-ui, sans-serif';
+    ctx.fillText('Flashcards 记忆卡', W/2, 54);
+
+    ctx.fillStyle = theme.faded;
+    ctx.font = '14px Inter, system-ui, sans-serif';
+    ctx.fillText('点击卡片翻面 • Click to flip', W/2, y + 30);
+
+    ctx.fillStyle = theme.ink;
+    ctx.font = 'bold 40px Inter, system-ui, sans-serif';
+    ctx.fillText(flashRevealed ? (item.w) : (item.w), W/2, y + 120);
+
+    ctx.fillStyle = theme.faded;
+    ctx.font = '20px Inter, system-ui, sans-serif';
+    if (flashRevealed) {
+      ctx.fillText('中文: ' + item.zh, W/2, y + 170);
+      ctx.fillText('例句: ' + item.ex, W/2, y + 205);
+    } else {
+      ctx.fillText('例句 (tap to reveal):', W/2, y + 170);
+      ctx.fillText(item.ex.replace(/[a-z]/gi, '•'), W/2, y + 205);
+    }
+
+    const hovered = (input.mouse.x>=x && input.mouse.x<=x+cardW && input.mouse.y>=y && input.mouse.y<=y+cardH);
+    if (hovered && input.mouse.clicked) {
+      flashRevealed = !flashRevealed;
+      speak(item.w);
+    }
+
+    const bw = 160, bh = 48, gap = 14;
+    let bx = (W - (bw*3 + gap*2))/2, by = y + cardH + 30;
+
+    button(bx, by, bw, bh, '🔊 Speak', { onClick:()=> speak(item.w) }); bx += bw + gap;
+    button(bx, by, bw, bh, 'Again 再来', { onClick:()=>{
+      progress.known[item.w] = Math.max(0,(progress.known[item.w]||0)-1);
+      saveProgress();
+      flashIndex = pickStudyWord(); flashRevealed=false; speak(WORDS[flashIndex].w);
+    }});
+    bx += bw + gap;
+    button(bx, by, bw, bh, 'Good 记住了', { onClick:()=>{
+      progress.known[item.w] = Math.min(5,(progress.known[item.w]||0)+1);
+      saveProgress();
+      flashIndex = pickStudyWord(); flashRevealed=false; speak(WORDS[flashIndex].w);
+    }});
+
+    button(20, 18, 120, 44, '← Home', { onClick:()=>{ scene='HOME'; } });
+  }
+
+  let quizQ = null;
+  function startQuiz() { quizQ = makeQuizQ(); }
+  function makeQuizQ() {
+    const ix = pickStudyWord();
+    const indices = new Set([ix]);
+    while (indices.size<4) indices.add(Math.floor(Math.random()*WORDS.length));
+    const options = Array.from(indices).map(i => ({label: WORDS[i].zh, i}));
+    options.sort(()=>Math.random()-0.5);
+    return {target: ix, options};
+  }
+
+  function drawQuiz() {
+    drawBackground();
+    const W = canvas.width / (window.devicePixelRatio || 1);
+    const H = canvas.height / (window.devicePixelRatio || 1);
+
+    const item = WORDS[quizQ.target];
+    ctx.fillStyle = theme.ink;
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 30px Inter, system-ui, sans-serif';
+    ctx.fillText('Quiz 小测验 — 选择中文意思', W/2, 60);
+
+    drawShadowPanel( (W-700)/2, 90, 700, 110);
+    ctx.fillStyle = theme.ink;
+    ctx.font = 'bold 44px Inter, system-ui, sans-serif';
+    ctx.fillText(item.w, W/2, 150);
+
+    const bw = Math.min(600, W-120);
+    const bh = 56;
+    let y = 240;
+    quizQ.options.forEach((opt, idx)=>{
+      button((W-bw)/2, y, bw, bh, opt.label, { onClick:()=>{
+        progress.quizTotal++; 
+        if (opt.i === quizQ.target) {
+          progress.quizCorrect++; progress.known[item.w]=(progress.known[item.w]||0)+1;
+          saveProgress();
+          speak(item.w);
+          quizQ = makeQuizQ();
+        } else {
+          progress.known[item.w]=Math.max(0,(progress.known[item.w]||0)-1);
+          saveProgress();
+          flashToast('Oops！再试一次~', theme.danger);
+        }
+      }});
+      y += bh + 18;
+    });
+
+    button(20, 18, 120, 44, '← Home', { onClick:()=>{ scene='HOME'; } });
+    button(W-140, 18, 120, 44, '🔊 Speak', { onClick:()=> speak(item.w) });
+  }
+
+  const grid = { cols: 26, rows: 18, size: 26 };
+  let game = null;
+
+  function startGame() {
+    game = {
+      dir: {x:1,y:0},
+      nextDir: {x:1,y:0},
+      cells: [{x:5,y:9},{x:4,y:9},{x:3,y:9}],
+      cheese: {x:10,y:9},
+      speedMs: 120,
+      tickAcc: 0,
+      alive: true,
+      currentWord: WORDS[Math.floor(Math.random()*WORDS.length)],
+      overlay: 0
+    };
+    placeCheese();
+  }
+
+  function placeCheese() {
+    let x,y, clash;
+    do {
+      x = Math.floor(Math.random()*grid.cols);
+      y = Math.floor(Math.random()*grid.rows);
+      clash = game.cells.some(c=>c.x===x && c.y===y);
+    } while(clash);
+    game.cheese = {x,y};
+  }
+
+  function setDir(dx,dy){
+    const {x,y} = game.dir;
+    if (dx===-x && dy===-y) return;
+    game.nextDir = {x:dx, y:dy};
+  }
+
+  function drawGame() {
+    drawBackground();
+    const W = canvas.width / (window.devicePixelRatio || 1);
+    const H = canvas.height / (window.devicePixelRatio || 1);
+
+    const s = Math.min(30, Math.floor(Math.min(W*0.9/grid.cols, (H-160)/grid.rows)));
+    grid.size = s;
+    const bw = grid.cols*s, bh = grid.rows*s;
+    const bx = Math.floor((W-bw)/2), by = Math.floor((H-bh)/2);
+
+    drawShadowPanel(bx-20, by-20, bw+40, bh+40);
+
+    if (input.key['ArrowUp']) setDir(0,-1);
+    if (input.key['ArrowDown']) setDir(0,1);
+    if (input.key['ArrowLeft']) setDir(-1,0);
+    if (input.key['ArrowRight']) setDir(1,0);
+
+    const now = performance.now();
+    if (!drawGame.last) drawGame.last = now;
+    const dt = now - drawGame.last; drawGame.last = now;
+    game.tickAcc += dt;
+    if (game.alive && game.tickAcc >= game.speedMs) {
+      game.tickAcc = 0;
+      game.dir = game.nextDir;
+      const head = {...game.cells[0]};
+      head.x = (head.x + game.dir.x + grid.cols) % grid.cols;
+      head.y = (head.y + game.dir.y + grid.rows) % grid.rows;
+
+      if (game.cells.some(c=>c.x===head.x && c.y===head.y)) {
+        game.alive = false;
+        flashToast('Game over! 再试一次~', theme.danger);
+      } else {
+        game.cells.unshift(head);
+        if (head.x===game.cheese.x && head.y===game.cheese.y) {
+          progress.cheeseEaten++; saveProgress();
+          game.currentWord = WORDS[Math.floor(Math.random()*WORDS.length)];
+          progress.wordsHeard++; progress.known[game.currentWord.w]=(progress.known[game.currentWord.w]||0)+1; saveProgress();
+          speak(game.currentWord.w);
+          placeCheese();
+          game.speedMs = Math.max(70, game.speedMs - 2);
+          game.overlay = 1;
+        } else {
+          game.cells.pop();
+        }
+      }
+    }
+
+    for (let y=0;y<grid.rows;y++){
+      for (let x=0;x<grid.cols;x++){
+        ctx.fillStyle = ((x+y)%2===0) ? '#18202b' : '#1b2431';
+        ctx.fillRect(bx + x*s, by + y*s, s, s);
+      }
+    }
+
+    drawCheese(bx + game.cheese.x*s, by + game.cheese.y*s, s);
+
+    for (let i=game.cells.length-1;i>=0;i--){
+      const c = game.cells[i];
+      const px = bx + c.x*s, py = by + c.y*s;
+      const col = i===0 ? theme.accent : '#2e8c6a';
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.roundRect(px+3, py+3, s-6, s-6, 6); ctx.fill();
+      if (i===0){
+        ctx.fillStyle = '#0d0f14';
+        ctx.beginPath(); ctx.arc(px+s*0.35, py+s*0.4, 2, 0, Math.PI*2); ctx.fill();
+        ctx.beginPath(); ctx.arc(px+s*0.65, py+s*0.4, 2, 0, Math.PI*2); ctx.fill();
+        ctx.fillStyle = '#7deab5';
+        ctx.beginPath(); ctx.arc(px+s*0.25, py+s*0.25, 4, 0, Math.PI*2); ctx.fill();
+      }
+    }
+
+    if (game.overlay>0){
+      game.overlay = Math.max(0, game.overlay - dt*0.0015);
+      const alpha = Math.min(1, game.overlay);
+      const cardW = 380, cardH = 160;
+      const cx = W/2 - cardW/2, cy = by - 20 - cardH;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      drawShadowPanel(cx, cy, cardW, cardH);
+      ctx.fillStyle = theme.ink;
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 28px Inter, system-ui, sans-serif';
+      ctx.fillText(game.currentWord.w, W/2, cy+50);
+      ctx.fillStyle = theme.faded;
+      ctx.font = '16px Inter, system-ui, sans-serif';
+      ctx.fillText('中文: ' + game.currentWord.zh, W/2, cy+85);
+      ctx.fillText('例句: ' + game.currentWord.ex, W/2, cy+112);
+      ctx.restore();
+    }
+
+    ctx.fillStyle = theme.ink;
+    ctx.textAlign='center';
+    ctx.font = '22px Inter, system-ui, sans-serif';
+    ctx.fillText('Mouse & Cheese — Arrow keys! 吃奶酪就会朗读单词', W/2, 40);
+
+    button(20, 18, 120, 44, '← Home', { onClick:()=>{ scene='HOME'; } });
+    button(W-140, 18, 120, 44, game.alive ? 'Pause 暂停' : 'Restart 重来', { onClick:()=>{
+      if (game.alive){ game.alive=false; } else { startGame(); }
+    }});
+  }
+
+  function drawCheese(px,py,s) {
+    ctx.save();
+    ctx.translate(px + s/2, py + s/2);
+    ctx.fillStyle = theme.gold;
+    ctx.beginPath(); ctx.moveTo(-s*0.35, s*0.2);
+    ctx.lineTo(s*0.35, 0);
+    ctx.lineTo(-s*0.35, -s*0.2);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#e8c455';
+    [ [ -4, -3, 3 ], [ 2, 3, 2 ], [ 5, -1, 1.8 ] ].forEach(([x,y,r])=>{
+      ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  function drawProgress() {
+    drawBackground();
+    const W = canvas.width / (window.devicePixelRatio || 1);
+    const H = canvas.height / (window.devicePixelRatio || 1);
+
+    const pw = Math.min(900, W-40);
+    const ph = Math.min(520, H-140);
+    const px = (W - pw)/2;
+    const py = 70;
+    drawShadowPanel(px, py, pw, ph);
+
+    ctx.fillStyle = theme.ink;
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 28px Inter, system-ui, sans-serif';
+    ctx.fillText('Your Progress 学习进度', W/2, 40);
+
+    const knownCount = Object.values(progress.known).filter(v=>v>=3).length;
+    const stats = [
+      ['Streak 连续天数', progress.streak.days + ''],
+      ['熟悉词汇 (≥3)', `${knownCount}/${WORDS.length}`],
+      ['Quiz 正确/总数', `${progress.quizCorrect}/${progress.quizTotal}`],
+      ['Game 奶酪吃掉', progress.cheeseEaten + ''],
+      ['已朗读单词', progress.wordsHeard + '']
+    ];
+
+    const colW = pw - 80;
+    const rowH = 56;
+    let y = py + 40;
+    stats.forEach(([k,v],i)=>{
+      ctx.fillStyle = i%2? '#1c2230':'#1a202c';
+      roundRect(px+40, y+20, colW, rowH, 12, true, false);
+      ctx.fillStyle = theme.faded;
+      ctx.textAlign='left';
+      ctx.font = '16px Inter, system-ui, sans-serif';
+      ctx.fillText(k, px+60, y+48);
+      ctx.textAlign='right';
+      ctx.fillStyle = theme.ink;
+      ctx.font = '18px Inter, system-ui, sans-serif';
+      ctx.fillText(v, px+colW, y+48);
+      y += rowH + 14;
+    });
+
+    const bw = 180, bh = 48, gap = 18;
+    let bx = px + 40, by = py + ph - 70;
+    button(bx, by, bw, bh, 'Export 导出JSON', { onClick:()=>{
+      const blob = new Blob([JSON.stringify(progress,null,2)], {type:'application/json'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = 'english_cafe_progress.json';
+      a.click(); URL.revokeObjectURL(url);
+      flashToast('已导出', theme.accent);
+    }});
+    bx += bw + gap;
+    button(bx, by, bw, bh, 'Reset 清零', { onClick:()=>{
+      if (confirm('确定要清空所有进度吗？')) {
+        progress = loadProgress();
+        progress.known = {};
+        progress.quizCorrect=0; progress.quizTotal=0; progress.cheeseEaten=0; progress.wordsHeard=0;
+        saveProgress();
+        flashToast('进度已重置', theme.danger);
+      }
+    }});
+    button(20, 18, 120, 44, '← Home', { onClick:()=>{ scene='HOME'; } });
+  }
+
+  let toasts = [];
+  function flashToast(text, color='#333') {
+    toasts.push({text, color, t: 0});
+  }
+  function drawToasts() {
+    if (!toasts.length) return;
+    const W = canvas.width / (window.devicePixelRatio || 1);
+    let y = 70;
+    toasts.forEach(t=>{
+      t.t += 16;
+      const life = 1800;
+      const alpha = Math.max(0, 1 - t.t/life);
+      if (alpha<=0) return;
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, alpha);
+      ctx.fillStyle = theme.panel2;
+      const text = t.text;
+      ctx.font = '16px Inter, system-ui, sans-serif';
+      const tw = ctx.measureText(text).width + 40;
+      const x = (W - tw)/2;
+      ctx.shadowColor='rgba(0,0,0,0.35)'; ctx.shadowBlur=12; ctx.shadowOffsetY=6;
+      roundRect(x, y, tw, 48, 12, true,false);
+      ctx.shadowBlur=0;
+      ctx.fillStyle = t.color;
+      ctx.fillRect(x, y+44, tw, 4);
+      ctx.fillStyle = theme.ink;
+      ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillText(text, W/2, y+24);
+      ctx.restore();
+      y += 56;
+    });
+    toasts = toasts.filter(t=>t.t<1800);
+  }
+
+  function frame() {
+    switch(scene){
+      case 'HOME': drawHome(); break;
+      case 'FLASHCARDS': drawFlashcards(); break;
+      case 'QUIZ': drawQuiz(); break;
+      case 'GAME': if (!game) startGame(); drawGame(); break;
+      case 'PROGRESS': drawProgress(); break;
+    }
+    drawToasts();
+    input.mouse.clicked = false;
+    requestAnimationFrame(frame);
+  }
+  frame();
+
+})();
+</script>
+</body>
+</html>
